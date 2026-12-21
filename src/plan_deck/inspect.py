@@ -6,9 +6,11 @@
 比正文小的字（给了 style 时）、同页重名的 pd: 形状、画布外的对象（只列出，不动）、动画引用了不存在的形状、图片的实际 dpi。
 版面警告（按字宽估算，不查隐藏页，看渲染图确认）：字放不下、文字或图片部分出界、文字或图被后放的不透明形状盖住。
 警告（不影响退出码，看过后改或报告）：整段或整栏标红（给了 style 时）、页面上的“第 N 页”引用。
-线索类警告（不查隐藏页，要逐条判断，见 docs/visual-language.md“不当讲解员”“框和卡片”）：讲解员口吻和讨论口语、
-偏长的标题和解释性的副标题、阴影、同排等尺寸的模块、字多却没有强调色的页、多页相同的备注。
+线索类警告（不查隐藏页，要逐条判断，见 docs/visual-language.md“不当讲解员”“框和卡片”“红字结论”）：讲解员口吻和讨论口语、
+偏长的标题和解释性的副标题、写成目录式的红字结论、阴影、同排等尺寸的模块、字多却没有强调色的页、多页相同的备注。
+conclusions() 按页序列出全册红字结论和它们的警告，供每轮改完连起来通读。
 """
+import os
 import re
 
 from pptx import Presentation
@@ -43,6 +45,14 @@ PAGE_WORDS = [
 # 标题和副标题（docs/visual-language.md“标题”）：带事实的结果句可以有逗号，只提醒明显偏长的；真实汇报的标题中位 11—33 字
 TITLE_MAX, LEAD_MAX = 36, 18        # 汉字宽
 JUDGING_PAGES = ('question', 'conclusion')
+# 红字结论（docs/visual-language.md“红字结论”）：一两件事的判断，不把本页内容压成一行。只是线索，名词的顿号列举不报，
+# 换词补字、简称也查不出，每轮改完还要连起来通读
+COLON_LIST = re.compile(r'(?<!\d)[:：](?!\d)[^，,；;。]*、')     # 冒号后、同一分句里有顿号；1:1.5 这类数字不算
+CLAUSE = re.compile(r'[，；;。]|(?<!\d),(?!\d)')                  # 分句；1,200 这类数字里的逗号不算
+HEAD = re.compile(r'[，；;。：]|(?<!\d)[,:](?!\d)')               # 前半句：到第一个逗号、分号或冒号为止
+PARALLEL = 3            # 逗号、分号分出这么多段就提醒
+LIST_TAIL = 4           # 分句的最后一个顿号项不超过这么多字宽，算以顿号列举收尾（“分六部分、五个附件”），每项算一段
+PARALLEL_LISTED = 4     # 顿号列举按项数算时，合计这么多段才提醒：分句末尾一处名词列举（“转为商业、商务用地”）是常见写法
 NO_RED_CHARS = 200      # 正文这么多字以上才查有没有强调色，封面、目录一般到不了
 LEAD_NAMES = ('subtitle', 'header:lead')      # 其他页型的 :lead 是正文里的说明条，不是副标题
 EDGE = 0.05 * CM        # 出界的容差
@@ -130,6 +140,91 @@ def _title_warnings(page_type, slot, text):
         if re.search(r'[，,；;。]', text) or text_units(text) > LEAD_MAX:
             out.append('副标题像一句解释：默认不写，只用于区分同题页、声明页面性质、交代口径')
     return out
+
+
+def is_conclusion(name):
+    """红字结论的形状：pd: 名字的槽位是 conclusion（pd:<页型>:conclusion[:序号]），其他名字含 conclusion。
+    页型叫 conclusion 的页上的别的形状（pd:conclusion:title）不算。"""
+    parts = name.split(':')
+    if parts[0] == 'pd' and len(parts) >= 3:
+        return parts[2] == 'conclusion'
+    return 'conclusion' in name.lower()
+
+
+def _conclusion_text(sh):
+    """红字连成一行：分段、换行和连续空白都换成一个空格。"""
+    return ' '.join(sh.text_frame.text.split()) if sh.has_text_frame else ''
+
+
+def _segments(text):
+    """并列的段数：(逗号、分号分出的段数, 分句以顿号列举收尾时每项算一段的段数)。“……的，”这样的条件分句不算一段。"""
+    clauses = listed = 0
+    for clause in CLAUSE.split(text):
+        clause = clause.strip()
+        if not clause or clause.endswith('的'):
+            continue
+        items = clause.split('、')
+        clauses += 1
+        listed += len(items) if len(items) > 1 and text_units(items[-1].strip()) <= LIST_TAIL else 1
+    return clauses, listed
+
+
+def _head(text):
+    return HEAD.split(text, 1)[0].strip()
+
+
+def conclusion_warnings(rows):
+    """红字结论写成目录式的线索。rows 是按页序的 [{'page', 'text'}]，返回每条的 [(简称, 警告)]；前半句和上一条比。"""
+    out = []
+    for k, row in enumerate(rows):
+        text, got = row['text'], []
+        if COLON_LIST.search(text):
+            got.append(('冒号加顿号列举', '红字结论用冒号加顿号列举：把本页内容压成了一行，写成一两件事的判断'))
+        if re.search(r'[；;]', text):
+            got.append(('有分号', '红字结论有分号：一句说了几件事，留一两件，写成一句判断'))
+        clauses, n = _segments(text)
+        if clauses >= PARALLEL or n >= PARALLEL_LISTED:
+            got.append((f'{n} 段并列', f'红字结论有 {n} 段并列（逗号、顿号隔开）：写成一两件事的判断，放不下就少说一件事'))
+        head = _head(text)
+        if k and len(head) >= 2 and head == _head(rows[k - 1]['text']):
+            p = rows[k - 1]['page']
+            got.append((f'前半句同第 {p} 页', f'红字结论的前半句和第 {p} 页相同（“{head}”）：前后页不重复同一句，写本页自己的判断'))
+        out.append(got)
+    return out
+
+
+def conclusions(path, out=None):
+    """按页序列出全册红字结论（名字见 is_conclusion）和它们的警告；隐藏页、版面外的不列，只报有红字的隐藏页页码。
+    给了 out 时另存一张 Markdown 表（页、红字结论、线索），每轮改完连起来通读用。"""
+    prs = Presentation(path)
+    W, H = prs.slide_width, prs.slide_height
+    rows, hidden = [], []
+    for n, slide in enumerate(prs.slides, 1):
+        place = placements(slide.shapes, W, H)
+        found = [{'page': n, 'shape': sh.name, 'text': _conclusion_text(sh)} for sh, *_ in _walk(slide.shapes)
+                 if is_conclusion(sh.name) and place.get(sh._element) != 'outside']
+        found = [r for r in found if r['text']]
+        if slide._element.get('show') == '0':
+            hidden += [n] if found else []
+            continue
+        rows += found
+    clues = conclusion_warnings(rows)
+    for row, got in zip(rows, clues):
+        row['warnings'] = [w for _, w in got]
+    res = {'file': str(path), 'pages': len({r['page'] for r in rows}), 'conclusions': rows, 'hiddenPages': hidden}
+    if not rows:
+        res['message'] = '没有找到名字含 conclusion 的形状：红字不是用 p.conclusion() 画的，自己把红字按页列成表再通读'
+    if out:
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        lines = [f'# 红字结论：{os.path.basename(str(path))}', '',
+                 f'{len(rows)} 条，{res["pages"]} 页。' + (f'隐藏页 {"、".join(map(str, hidden))} 的红字不列。' if hidden else ''),
+                 '线索是 inspect 对红字的警告，只作提示，没报的也要逐条读。', '',
+                 '| 页 | 红字结论 | 线索 |', '|---|---|---|']
+        lines += [f"| {r['page']} | {r['text'].replace('|', '｜')} | {'；'.join(c for c, _ in got)} |" for r, got in zip(rows, clues)]
+        with open(out, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+        res['table'] = str(out)
+    return res
 
 
 def _theme_shadows(master):
@@ -360,7 +455,7 @@ def inspect(path, style=None):
     W, H = prs.slide_width, prs.slide_height
     pages, problems, warnings = [], [], []
     k = 19.05 / (H / CM)
-    themes, label_pages, checked = {}, [], 0
+    themes, label_pages, checked, concl = {}, [], 0, []
     body = style.size('body') if style else None
     emphasis = style.color('emphasis').lstrip('#').upper() if style else None
     for n, slide in enumerate(prs.slides, 1):
@@ -409,6 +504,9 @@ def inspect(path, style=None):
                 if sh.name.startswith('pd:') and len(parts) == 3 and sh.has_text_frame:
                     warnings += [{'page': n, 'shape': sh.name, 'warning': w}
                                  for w in _title_warnings(parts[1], parts[2], sh.text_frame.text)]
+                said = _conclusion_text(sh) if is_conclusion(sh.name) else ''
+                if said:
+                    concl.append({'page': n, 'shape': sh.name, 'text': said})
             if text and not off:
                 ref = PAGE_REF.search(text)
                 if ref:
@@ -450,6 +548,8 @@ def inspect(path, style=None):
         pages.append({'page': n, 'shapes': len(shapes), 'pd': pd, 'other': len(shapes) - pd,
                       'title': next((s.get('text') for s in shapes if s['name'].endswith(':title')), None),
                       'notes': notes[:80], 'items': shapes})
+    for row, got in zip(concl, conclusion_warnings(concl)):
+        warnings += [{'page': row['page'], 'shape': row['shape'], 'warning': w} for _, w in got]
     warnings += [{'page': d['pages'][0], 'shape': 'notes', 'warning': f"第 {'、'.join(map(str, d['pages']))} 页备注相同：“{d['text']}”"}
                  for d in duplicate_notes(prs)]
     if len(label_pages) >= 2 and len(label_pages) > LABEL_ROW_SHARE * checked:

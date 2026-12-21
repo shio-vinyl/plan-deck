@@ -4,6 +4,7 @@
   plan-deck style init <style.json> --preset banner [--page 52.8x29.7] [--name 项目名] [--force]
   plan-deck maps check <composer 项目> --release <版本> [--strict]
   plan-deck inspect <deck.pptx> [--style <style.json>] [--brief]
+  plan-deck conclusions <deck.pptx> [--out <红字结论.md>]
   plan-deck audit <deck.pptx> [--against <另一版.pptx>] [--brief]
   plan-deck render <deck.pptx> --out <目录> [--engine powerpoint|libreoffice] [--style <style.json>]
   plan-deck clean <deck.pptx> <副本.pptx> [--pattern <正则>] [--drop-hidden] [--force]
@@ -18,7 +19,7 @@ from . import __version__
 from .audit import audit
 from .clean import clean
 from .compare import CompareError, compare
-from .inspect import inspect
+from .inspect import conclusions, inspect
 from .maps import MapError, MapRelease
 from .offcanvas import CROP_MIN, run as run_offcanvas
 from .render import RenderError, render
@@ -60,6 +61,10 @@ def main(argv=None):
     ins.add_argument('path')
     ins.add_argument('--style')
     ins.add_argument('--brief', action='store_true', help='只列每页摘要和问题，不列形状')
+    cn = sub.add_parser('conclusions', help='按页序列出全册红字结论（名字含 conclusion 的形状）和 inspect 对红字的警告，'
+                                            '每轮改完连起来通读；隐藏页、版面外的不列')
+    cn.add_argument('path')
+    cn.add_argument('--out', help='另存一张 Markdown 表（页、红字结论、线索），如本轮过程目录下的 红字结论.md')
     au = sub.add_parser('audit', help='只读体检：页面绝不出现的用语报为问题；全册版面和文字的“过于整齐”线索，逐页列出；给 --against 时比对两版文字')
     au.add_argument('path')
     au.add_argument('--against', help='另一版 pptx：逐页比文字，确认去 AI 味前后文字没变，或找出工作稿改过哪些页')
@@ -130,6 +135,9 @@ def main(argv=None):
                     p.pop('items')
             _out({'ok': not res['problems'], **res})
             return 0 if not res['problems'] else 1
+        if a.cmd == 'conclusions':
+            _out({'ok': True, **conclusions(a.path, a.out)})
+            return 0
         if a.cmd == 'audit':
             res = audit(a.path, a.against)
             if a.brief:
