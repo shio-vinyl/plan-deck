@@ -7,7 +7,8 @@
 版面警告（按字宽估算，不查隐藏页，看渲染图确认）：字放不下、文字或图片部分出界、文字或图被后放的不透明形状盖住。
 警告（不影响退出码，看过后改或报告）：整段或整栏标红（给了 style 时）、页面上的“第 N 页”引用。
 线索类警告（不查隐藏页，要逐条判断，见 docs/visual-language.md“不当讲解员”“框和卡片”“红字结论”）：讲解员口吻和讨论口语、
-偏长的标题和解释性的副标题、写成目录式的红字结论、阴影、同排等尺寸的模块、字多却没有强调色的页、多页相同的备注。
+偏长的标题和解释性的副标题、写成目录式的红字结论、阴影、同排等尺寸的模块、字多却没有强调色的页、多页相同的备注；
+正文没有逐条标红、页面问句、标签加色条的版式重复、出处只在备注（pagecheck.py）。
 conclusions() 按页序列出全册红字结论和它们的警告，供每轮改完连起来通读。
 """
 import os
@@ -15,6 +16,7 @@ import re
 
 from pptx import Presentation
 from pptx.enum.dml import MSO_COLOR_TYPE
+from pptx.enum.shapes import PP_PLACEHOLDER
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.shapes.group import GroupShape
 from pptx.util import Emu
@@ -23,6 +25,7 @@ from .audit import SHORT_AT, _label_rows, _page, _pictures, _Theme, content_bott
 from .clean import duplicate_notes
 from .measure import LINE, PT_CM, text_lines, text_units
 from .offcanvas import placements
+from .pagecheck import marking_warning, page_paragraphs, question_warning, repeat_warnings, source_warning, strips
 from .words import SPOKEN, banned
 
 CM = 360000
@@ -450,12 +453,36 @@ def _dangling(slide):
     return sorted({e.get('spid') for e in timing.iter() if e.get('spid') and e.get('spid') not in ids}) if timing is not None else []
 
 
+def _header_kind(sh):
+    """页眉的种类（pagecheck.page_paragraphs 用）：title 本页标题，parent 上级标题和章名，lead 副标题和红字结论；不是页眉给 None。"""
+    parts = sh.name.split(':')
+    if parts[0] == 'pd' and len(parts) > 1:
+        slot = parts[2] if len(parts) > 2 else ''
+        if parts[1] == 'header' or slot in HEADER_SLOTS:
+            return {'title': 'title', 'subtitle': 'lead', 'lead': 'lead', 'conclusion': 'lead'}.get(slot, 'parent')
+    if is_conclusion(sh.name):
+        return 'lead'
+    if sh.is_placeholder and sh.placeholder_format.type in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE):
+        return 'title'
+    return None
+
+
+def _question_page(slide):
+    """页型是 question、questions（问题页、研究问题页）：研究问题本身可以用问句。"""
+    return any(sh.name.startswith(('pd:question:', 'pd:questions:')) for sh in slide.shapes)
+
+
+def _notes(slide):
+    frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+    return frame.text if frame is not None else ''
+
+
 def inspect(path, style=None):
     prs = Presentation(path)
     W, H = prs.slide_width, prs.slide_height
     pages, problems, warnings = [], [], []
     k = 19.05 / (H / CM)
-    themes, label_pages, checked, concl = {}, [], 0, []
+    themes, label_pages, checked, concl, strip_pages = {}, [], 0, [], {}
     body = style.size('body') if style else None
     emphasis = style.color('emphasis').lstrip('#').upper() if style else None
     for n, slide in enumerate(prs.slides, 1):
@@ -520,7 +547,8 @@ def inspect(path, style=None):
             warnings += [{'page': n, 'shape': sh.name, 'warning': w} for sh, w in _layout_warnings(placed, W, H, place)]
             warnings += [{'page': n, 'shape': sh.name, 'warning': w} for sh, w in _crossing_warnings(placed)]
             master = slide.slide_layout.slide_master
-            items, runs = _page(slide, themes.setdefault(id(master._element), _Theme(master)), W, H, k)
+            theme = themes.setdefault(id(master._element), _Theme(master))
+            items, runs = _page(slide, theme, W, H, k)
             if content_page(items, runs):
                 checked += 1
                 bottom = content_bottom(items)
@@ -534,16 +562,25 @@ def inspect(path, style=None):
                                      f'把本页最重要的两三件事放大（栏头、标签、通栏、节点链，docs/patterns.md）'})
                 if _label_rows(items, with_text=True) >= 2:
                     label_pages.append(n)
+                strip_pages[n] = strips(items)
             grid = _grid_warning(slide, W, H)
             if grid:
                 warnings.append({'page': n, 'shape': 'slide', 'warning': grid})
             plain = _no_emphasis_warning(slide, emphasis)
+            paras = page_paragraphs(placed, _header_kind, theme, k)
+            plain = plain or marking_warning(paras, lambda c: c == emphasis if emphasis else _reddish(c))
             if plain:
                 warnings.append({'page': n, 'shape': 'slide', 'warning': plain})
+            asked = None if _question_page(slide) else question_warning(paras)
+            if asked:
+                warnings.append({'page': n, 'shape': asked[0], 'warning': asked[1]})
+            unsourced = source_warning(paras, _notes(slide)) if content_page(items, runs) else None
+            if unsourced:
+                warnings.append({'page': n, 'shape': 'notes', 'warning': unsourced})
         for nm, c in names.items():
             if c > 1:
                 problems.append({'page': n, 'shape': nm, 'problem': f'同页有 {c} 个同名形状'})
-        notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ''
+        notes = _notes(slide)
         pd = sum(1 for s in shapes if s['name'].startswith('pd:'))
         pages.append({'page': n, 'shapes': len(shapes), 'pd': pd, 'other': len(shapes) - pd,
                       'title': next((s.get('text') for s in shapes if s['name'].endswith(':title')), None),
@@ -555,4 +592,5 @@ def inspect(path, style=None):
     if len(label_pages) >= 2 and len(label_pages) > LABEL_ROW_SHARE * checked:
         warnings.append({'page': label_pages[0], 'shape': 'deck', 'warning': f'第 {"、".join(map(str, label_pages))} 页都是左色块＋右底框的'
                          f'标签行（{len(label_pages)}/{checked} 页）：换成栏头并列、节点链、表或正文，标签行不当默认做法'})
+    warnings += [{'page': n, 'shape': 'deck', 'warning': w} for n, w in repeat_warnings(strip_pages, checked)]
     return {'file': str(path), 'pageCm': [_cm(W), _cm(H)], 'pages': pages, 'problems': problems, 'warnings': warnings}

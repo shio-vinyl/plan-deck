@@ -14,6 +14,7 @@ src/plan_deck/
   measure               按字宽估文字高度（本机有字体时按真实字宽）
   maps                  读地图发布版、放图、图例
   inspect、words        每次出页跑的检查和全册红字列表；页面文字的线索词表
+  pagecheck             inspect 的四项线索：逐条标红、页面问句、版式重复、出处只在备注
   audit                 定稿前的只读体检和两版文字比对
   offcanvas             版面外审计；对象在页面上的位置，inspect、clean 也用它判断版面内外
   edit、clean           改已有 pptx；出交付副本
@@ -183,7 +184,7 @@ plan-deck style check style.json              校验视觉系统，列出解析�
 plan-deck style init style.json --preset banner [--page 宽x高] [--name 项目名] [--force]   从预设生成 style.json，已存在时不覆盖
 plan-deck maps check <composer 项目> --release v1 [--strict]   逐张核对发布版：哈希、legend.json 版本、PNG 像素与 print、QA 结论
 plan-deck offcanvas deck.pptx… --out 目录 [--render 32,58|24-31|all] [--engine libreoffice|powerpoint] [--dpi 100] [--crop 0.2]   版面外审计，见“画布外对象”；有文件没审计、对象没读全或渲染失败时退出码 1
-plan-deck inspect deck.pptx [--style style.json] [--brief]   页面与形状清单（含组内形状，每个形状标 placement）；problems 影响退出码（页面绝不出现的用语、小字、重名、画布外对象、悬空动画），warnings 不影响（版面和文字线索，不查隐藏页：含正文止于页高 75% 以上、缺 14 磅以上的中间层、箭头压字、标签行过多，见 patterns.md“检查”；写成目录式的红字结论，见 visual-language.md“红字结论”），每条说明了要看什么
+plan-deck inspect deck.pptx [--style style.json] [--brief]   页面与形状清单（含组内形状，每个形状标 placement）；problems 影响退出码（页面绝不出现的用语、小字、重名、画布外对象、悬空动画），warnings 不影响（版面和文字线索，不查隐藏页：含正文止于页高 75% 以上、缺 14 磅以上的中间层、箭头压字、标签行过多、同一位置同一尺寸的标签加色条在多页重复，见 patterns.md“检查”；写成目录式的红字结论、正文没有逐条标红、页面问句、出处只在备注，见 visual-language.md 各节），每条说明了要看什么
 plan-deck conclusions deck.pptx [--out 红字结论.md]   按页序列出全册红字结论（名字含 conclusion 的形状，隐藏页、版面外的不列）和 inspect 对红字的警告，每轮改完连起来通读；--out 另存一张 Markdown 表（页、红字结论、线索）。只列不改，退出码总是 0
 plan-deck audit deck.pptx [--against 另一版.pptx] [--brief]   只读体检（docs/humanize.md）：全册指标和参考范围（含中间层比例、未铺满的页）、逐页标记（框等尺寸、左色块右底框、和上一页版面相似、没有图、正文止于页高 75% 以上、缺中间层）、页面绝不出现的用语（problems，影响退出码）、文字线索（讨论口语、单字动词接术语）；--against 逐页比两版文字
 plan-deck clean deck.pptx 副本.pptx [--pattern 正则] [--drop-hidden] [--force]   另存副本，清掉备注里的标签行、待确认和内部说法；列出多页相同的讲稿和页面文字里的过程信息
